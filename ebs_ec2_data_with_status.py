@@ -1,30 +1,40 @@
-# Description:
-# Single-region enterprise EBS inventory script
-# Optimized for large environments (1000+ volumes)
-# Exports EBS details to Excel
-
 import boto3
 from botocore.exceptions import ClientError
 from openpyxl import Workbook
+from datetime import datetime
 
-# ==========================================
+# =========================================================
 # CONFIGURATION
-# ==========================================
+# =========================================================
 
-REGION = "ap-south-1"   # Change region here
-OUTPUT_FILE = "ebs_volume_report.xlsx"
+# Add one or multiple AWS regions
+REGIONS = [
+    "ap-south-1"
+]
 
-# ==========================================
+# Timestamp-based output file
+OUTPUT_FILE = (
+    f"ebs_volume_report_"
+    f"{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+)
+
+# =========================================================
 # HELPERS
-# ==========================================
+# =========================================================
 
-def chunk_list(data, chunk_size=100):                # To prevent API Hitting limits when fetching instance states
-    """Split list into chunks"""
+def chunk_list(data, chunk_size=100):
+    """
+    Split list into smaller chunks
+    """
+
     for i in range(0, len(data), chunk_size):
         yield data[i:i + chunk_size]
 
 
 def get_instance_state_map(ec2, instance_ids):
+    """
+    Bulk fetch EC2 instance states
+    """
 
     instance_state_map = {}
 
@@ -32,6 +42,7 @@ def get_instance_state_map(ec2, instance_ids):
         return instance_state_map
 
     try:
+
         for batch in chunk_list(list(instance_ids), 100):
 
             response = ec2.describe_instances(
@@ -39,6 +50,7 @@ def get_instance_state_map(ec2, instance_ids):
             )
 
             for reservation in response["Reservations"]:
+
                 for instance in reservation["Instances"]:
 
                     instance_state_map[
@@ -46,14 +58,15 @@ def get_instance_state_map(ec2, instance_ids):
                     ] = instance["State"]["Name"]
 
     except ClientError as e:
+
         print(f"Error fetching instance states: {e}")
 
     return instance_state_map
 
 
-# ==========================================
-# MAIN LOGIC
-# ==========================================
+# =========================================================
+# MAIN INVENTORY FUNCTION
+# =========================================================
 
 def get_ebs_inventory(region):
 
@@ -63,27 +76,30 @@ def get_ebs_inventory(region):
 
     try:
 
-        paginator = ec2.get_paginator("describe_volumes")                   # Pagination to support large environments
+        paginator = ec2.get_paginator("describe_volumes")
 
         volumes = []
 
         # Pagination support
         for page in paginator.paginate():
+
             volumes.extend(page["Volumes"])
 
-        print(f"Total volumes found: {len(volumes)}")
+        print(f"Volumes Found: {len(volumes)}")
 
         # Collect unique instance IDs
         instance_ids = set()
 
         for vol in volumes:
+
             for attachment in vol.get("Attachments", []):
+
                 instance_ids.add(
                     attachment["InstanceId"]
                 )
 
-        # Bulk fetch instance states
-        instance_state_map = get_instance_state_map(                    # Collect instance state in once to avoid multiple API calls
+        # Bulk fetch EC2 states
+        instance_state_map = get_instance_state_map(
             ec2,
             instance_ids
         )
@@ -98,6 +114,7 @@ def get_ebs_inventory(region):
 
             volume_data = {
                 "VolumeId": vol["VolumeId"],
+                "Region": region,
                 "State": vol["State"],
                 "Size": vol["Size"],
                 "VolumeType": vol["VolumeType"],
@@ -122,24 +139,27 @@ def get_ebs_inventory(region):
             all_volumes.append(volume_data)
 
     except ClientError as e:
-        print(f"AWS Error: {e}")
+
+        print(f"[{region}] AWS Error: {e}")
 
     return all_volumes
 
 
-# ==========================================
+# =========================================================
 # EXCEL EXPORT
-# ==========================================
+# =========================================================
 
 def write_to_excel(volumes_data, filename):
 
     wb = Workbook()
+
     ws = wb.active
 
     ws.title = "EBS Inventory"
 
     headers = [
         "Volume ID",
+        "Region",
         "Volume State",
         "Size (GiB)",
         "Volume Type",
@@ -160,6 +180,7 @@ def write_to_excel(volumes_data, filename):
 
                 ws.append([
                     vol["VolumeId"],
+                    vol["Region"],
                     vol["State"],
                     vol["Size"],
                     vol["VolumeType"],
@@ -174,6 +195,7 @@ def write_to_excel(volumes_data, filename):
 
             ws.append([
                 vol["VolumeId"],
+                vol["Region"],
                 vol["State"],
                 vol["Size"],
                 vol["VolumeType"],
@@ -189,22 +211,38 @@ def write_to_excel(volumes_data, filename):
     print(f"\n✅ Excel report generated: {filename}")
 
 
-# ==========================================
-# EXECUTION
-# ==========================================
+# =========================================================
+# MAIN
+# =========================================================
 
 def main():
 
-    print(f"\nScanning AWS Region: {REGION}\n")                             # Console output for progress tracking
+    print("\n========== EBS INVENTORY REPORT ==========\n")
 
-    volumes = get_ebs_inventory(REGION)
+    all_volumes = []
 
-    print(f"\nTotal inventory collected: {len(volumes)}")
+    for region in REGIONS:
 
-    write_to_excel(
-        volumes,
-        OUTPUT_FILE
-    )
+        print(f"Scanning region: {region}")
+
+        region_volumes = get_ebs_inventory(region)
+
+        all_volumes.extend(region_volumes)
+
+    print("\n=========================================")
+    print(f"Total Volumes Collected: {len(all_volumes)}")
+    print("=========================================")
+
+    if not all_volumes:
+
+        print("\nNo EBS volumes found.")
+
+    else:
+
+        write_to_excel(
+            all_volumes,
+            OUTPUT_FILE
+        )
 
 
 if __name__ == "__main__":
